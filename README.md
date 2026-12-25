@@ -1,13 +1,23 @@
 # Gaze
 
+<a href="https://gaze-roan-pi.vercel.app/try"><picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/reading-still.webp"><img src="docs/reading.webp" width="100%" alt="An eye reads the words 'See what people actually read' and leaves heat on each one"></picture></a>
+
 **Reading heatmaps for any website, from an ordinary webcam.** Add one tag, let people opt in, and see which parts of a page they actually read. The video never leaves their browser.
+
+[![CI](https://github.com/ali-awan-7359/gaze/actions/workflows/ci.yml/badge.svg)](https://github.com/ali-awan-7359/gaze/actions/workflows/ci.yml)
+
+**[Try it on your own eyes](https://gaze-roan-pi.vercel.app/try)** · [See live results](https://gaze-roan-pi.vercel.app/d/demo) · [How I built it](https://ali-awan.vercel.app/work/gaze)
 
 ```html
 <script type="module" src="https://your-gaze-address/sdk/gaze.js" data-site="your-site-id"></script>
 <button data-gaze-start>Help us improve this page</button>
 ```
 
-![The Gaze home page: a green eye reading the headline, leaving heat on the words it lands on](docs/home.png)
+## Why
+
+Page analytics can tell you someone opened a page, but not whether they read it. Gaze shows which paragraphs held people, and which ones they never reached.
+
+It grew out of my [final year project](https://ali-awan.vercel.app/work/dyslexia-eye-tracking), which followed readers' eyes through a webcam to help detect dyslexia. That one could tell left from right. This one learns each reader's eyes, and measures how wrong it is before it counts anything.
 
 ## Try it
 
