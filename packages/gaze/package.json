@@ -1,0 +1,39 @@
+{
+  "name": "gaze-heatmap",
+  "version": "0.1.0",
+  "description": "Webcam reading heatmaps for any website. The video never leaves the browser.",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": [
+    "./dist/auto.js"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ali-awan-7359/gaze.git",
+    "directory": "packages/gaze"
+  },
+  "keywords": [
+    "eye-tracking",
+    "heatmap",
+    "webcam",
+    "gaze",
+    "analytics"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "^1.5.0"
+  }
+}
