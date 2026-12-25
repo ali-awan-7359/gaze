@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { credit, erf, overlap, sigmaFromError } from "../src/areas.ts";
-import { eyeFeatures } from "../src/features.ts";
-import { distance, fit, solve, train, type Sample } from "../src/ridge.ts";
+import { level, readEyes, type Eyes } from "../src/features.ts";
+import { clean, distance, ridge, solve, train, type Sample } from "../src/ridge.ts";
 import { Fixations, OneEuro } from "../src/smooth.ts";
 import type { Area, Fixation } from "../src/types.ts";
 
@@ -18,40 +18,72 @@ const gaussian = (r: () => number) => Math.sqrt(-2 * Math.log(1 - r())) * Math.c
 
 describe("ridge regression", () => {
   it("solves a linear system", () => {
-    const X = solve([[4, 2], [2, 3]], [[10], [9]]);
-    expect(X[0][0]).toBeCloseTo(1.5);
-    expect(X[1][0]).toBeCloseTo(2);
+    const x = solve([[4, 2], [2, 3]], [10, 9]);
+    expect(x[0]).toBeCloseTo(1.5);
+    expect(x[1]).toBeCloseTo(2);
   });
 
-  it("recovers a linear map and ignores a feature that never moved", () => {
-    const samples: Sample[] = [];
-    for (let i = 0; i < 25; i++) {
-      const a = (i % 5) / 5;
-      const b = Math.floor(i / 5) / 5;
-      samples.push({ features: [a, b, 7], target: { x: 100 + 900 * a, y: 50 + 600 * b }, group: i });
-    }
-    const p = fit(samples, 1e-9).predict([0.5, 0.25, 999]);
-    expect(p.x).toBeCloseTo(550, 2);
-    expect(p.y).toBeCloseTo(200, 2);
+  it("recovers a line and ignores a column that never moved", () => {
+    const rows = Array.from({ length: 25 }, (_, i) => [(i % 5) / 5, Math.floor(i / 5) / 5, 7]);
+    const predict = ridge(rows, rows.map(([a, b]) => 100 + 900 * a + 50 * b))(1e-9);
+    expect(predict([0.5, 0.2, 999])).toBeCloseTo(560, 2);
   });
+});
+
+describe("calibration", () => {
+  const dots = [0.08, 0.36, 0.64, 0.92].flatMap((v) => [0.08, 0.36, 0.64, 0.92].map((u) => ({ x: u * 1400, y: v * 800 })));
+  const checks = [{ x: 420, y: 240 }, { x: 980, y: 240 }, { x: 420, y: 560 }, { x: 980, y: 560 }];
+  const guessing = checks.reduce((t, c) => t + distance(c, { x: 700, y: 400 }), 0) / 4;
+
+  /** Eyes looking at a point. `noise` is jitter on the iris; the picture has its own, fixed, jitter. */
+  function reader(noise: number, seed = 7) {
+    const r = random(seed);
+    const mix = Array.from({ length: 30 }, () => [gaussian(r), gaussian(r)]);
+    return (p: { x: number; y: number }): Eyes => {
+      const x = (p.x - 700) / 9000;
+      const y = (p.y - 400) / 14000;
+      const j = () => gaussian(r) * noise;
+      return {
+        shape: [x + j(), y + j(), 0.3 + j(), -x + j(), y + j(), 0.3 + j(), ...Array.from({ length: 6 }, () => gaussian(r) * 0.003)],
+        picture: mix.map(([a, b]) => a * x * 12 + b * y * 12 + gaussian(r) * 0.08),
+        open: 0.3,
+      };
+    };
+  }
+  const look = (see: (p: { x: number; y: number }) => Eyes): Sample[] =>
+    dots.flatMap((target, group) => Array.from({ length: 22 }, () => ({ eyes: see(target), target, group })));
+  const error = (predict: (e: Eyes) => { x: number; y: number }, see: (p: { x: number; y: number }) => Eyes) =>
+    checks.reduce((t, c) => {
+      const ps = Array.from({ length: 25 }, () => predict(see(c)));
+      return t + distance({ x: ps.reduce((a, p) => a + p.x, 0) / 25, y: ps.reduce((a, p) => a + p.y, 0) / 25 }, c) / 4;
+    }, 0);
 
   it("finds unseen dots through noise, far better than guessing the middle", () => {
-    const r = random(7);
-    const see = (x: number, y: number) => {
-      const eye = [x / 9000, y / 14000, 0.3, x / 9100, y / 13800, 0.3];
-      return [...eye.map((v) => v + gaussian(r) * 0.004), ...Array.from({ length: 6 }, () => gaussian(r) * 0.02)];
-    };
-    const dots = [0.08, 0.5, 0.92].flatMap((v) => [0.08, 0.5, 0.92].map((u) => ({ x: u * 1400, y: v * 800 })));
-    const samples = dots.flatMap((target, group) => Array.from({ length: 25 }, () => ({ features: see(target.x, target.y), target, group })));
-    const model = train(samples);
-    const checks = [{ x: 420, y: 240 }, { x: 980, y: 240 }, { x: 420, y: 560 }, { x: 980, y: 560 }];
-    const error = (p: (c: { x: number; y: number }) => { x: number; y: number }) =>
-      checks.reduce((t, c) => t + distance(p(c), c), 0) / checks.length;
-    const average = (c: { x: number; y: number }) => {
-      const ps = Array.from({ length: 25 }, () => model.predict(see(c.x, c.y)));
-      return { x: ps.reduce((t, p) => t + p.x, 0) / 25, y: ps.reduce((t, p) => t + p.y, 0) / 25 };
-    };
-    expect(error(average)).toBeLessThan(error(() => ({ x: 700, y: 400 })) / 3);
+    const see = reader(0.004);
+    expect(error(train(look(see)).predict, see)).toBeLessThan(guessing / 4);
+  });
+
+  it("turns to the picture when reflections ruin the iris points", () => {
+    const see = reader(0.08);
+    const model = train(look(see));
+    expect([model.choice.x.view, model.choice.y.view]).toContain("picture");
+    expect(error(model.predict, see)).toBeLessThan(guessing / 3);
+  });
+
+  it("isn't thrown across the screen by a small head movement", () => {
+    const see = reader(0.004);
+    const model = train(look(see));
+    const eyes = see({ x: 700, y: 400 });
+    const moved = { ...eyes, shape: eyes.shape.map((v, i) => (i >= 6 ? v + 0.05 : v)) };
+    expect(distance(model.predict(eyes), model.predict(moved))).toBeLessThan(90);
+  });
+
+  it("throws out blinks and glances away", () => {
+    const see = reader(0.002);
+    const target = dots[0];
+    const good = Array.from({ length: 20 }, () => ({ eyes: see(target), target, group: 0 }));
+    const bad = Array.from({ length: 3 }, () => ({ eyes: see({ x: 1300, y: 700 }), target, group: 0 }));
+    expect(clean([...good, ...bad]).filter((s) => bad.includes(s))).toEqual([]);
   });
 });
 
@@ -71,20 +103,29 @@ describe("eye features", () => {
   }
 
   it("says the same thing when the head tilts", () => {
-    const straight = eyeFeatures(face(0.01, 0.005), matrix, 1)!;
-    const tilted = eyeFeatures(face(0.01, 0.005, 0.3), matrix, 1)!;
+    const straight = readEyes(face(0.01, 0.005), matrix, 1)!.shape;
+    const tilted = readEyes(face(0.01, 0.005, 0.3), matrix, 1)!.shape;
     straight.forEach((v, i) => expect(tilted[i]).toBeCloseTo(v, 6));
   });
 
   it("gives both eyes the same sign for down", () => {
-    const f = eyeFeatures(face(0, 0.01), matrix, 1)!;
+    const f = readEyes(face(0, 0.01), matrix, 1)!.shape;
     expect(f[1]).toBeGreaterThan(0);
     expect(f[4]).toBeCloseTo(f[1], 6);
   });
 
+  it("reads the same picture in dim light, and shrugs off a patch of glare", () => {
+    const eye = Array.from({ length: 50 }, (_, i) => 60 + ((i * 37) % 90));
+    const plain = level(eye);
+    level(eye.map((v) => v * 0.5 + 10)).forEach((v, i) => expect(v).toBeCloseTo(plain[i], 6));
+    const glared = level(eye.map((v, i) => (i < 4 ? 255 : v)));
+    const off = glared.slice(4).reduce((t, v, i) => t + Math.abs(v - plain[i + 4]), 0) / 46;
+    expect(off).toBeLessThan(0.2);
+  });
+
   it("drops blinks and missing faces", () => {
-    expect(eyeFeatures(face(0, 0, 0, 0.002), matrix, 1)).toBeNull();
-    expect(eyeFeatures([], matrix, 1)).toBeNull();
+    expect(readEyes(face(0, 0, 0, 0.002), matrix, 1)).toBeNull();
+    expect(readEyes([], matrix, 1)).toBeNull();
   });
 });
 

@@ -32,6 +32,8 @@ const MAX_LOOKS_PER_SESSION = 20_000;
 const MAX_SITES_PER_HOUR = 30;
 /** The heatmap is grouped into this many steps across and down each area. */
 const GRID = 12;
+/** Less time than this on an area is spill from its neighbour, not someone seeing it. */
+const SEEN_MS = 150;
 
 const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
 
@@ -125,7 +127,8 @@ export async function summary(siteId: string, want: View): Promise<Summary> {
     ),
     query<NonNullable<Summary["layout"]>>("select w, h, areas from layouts where site_id = $1 and path = $2 and wide = $3", params.slice(0, 3)),
     query<Summary["areas"][number]>(
-      `select l.area, sum(l.ms)::float8 as ms, count(distinct s.id)::int as readers ${from} group by 1 order by 2 desc`,
+      `select area, sum(ms)::float8 as ms, (count(*) filter (where ms >= ${SEEN_MS}))::int as readers
+       from (select l.area, s.id, sum(l.ms) as ms ${from} group by 1, 2) as each group by 1 order by 2 desc`,
       params,
     ),
     query<Summary["cells"][number]>(

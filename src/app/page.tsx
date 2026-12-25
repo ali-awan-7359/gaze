@@ -1,4 +1,4 @@
-import { ReadingHeadline } from "@/components/ReadingHeadline";
+import { Hero } from "@/components/Hero";
 import Link from "next/link";
 
 const SNIPPET = `<script type="module" src="https://your-gaze-address/sdk/gaze.js"
@@ -9,26 +9,23 @@ const SNIPPET = `<script type="module" src="https://your-gaze-address/sdk/gaze.j
 export default function Home() {
   return (
     <>
-      <section className="black hero">
-        <div className="wrap" style={{ width: "100%" }}>
-          <ReadingHeadline text="See what people actually read" />
-          <p className="lead">
-            Gaze turns an ordinary webcam into a reading heatmap for any web page. People choose to take part, and the video
-            never leaves their browser.
-          </p>
-          <div className="actions">
-            <Link className="button" href="/try">Try it on yourself</Link>
-            <Link className="quiet" href="/d/demo">See live results</Link>
-          </div>
+      <Hero text="See what people actually read">
+        <p className="lead">
+          Gaze turns an ordinary webcam into a reading heatmap for any web page. People choose to take part, and the video never
+          leaves their browser.
+        </p>
+        <div className="actions">
+          <Link className="button" href="/try">Try it on yourself</Link>
+          <Link className="quiet" href="/d/demo">See live results</Link>
         </div>
-      </section>
+      </Hero>
 
       <section className="white band">
         <div className="wrap split">
           <h2>Clicks show what people did. Eyes show what they saw.</h2>
           <ol className="steps">
             <li><h3>They say yes</h3><p>Nothing loads and no camera turns on until someone agrees. A label stays on screen the whole time, with a button to stop.</p></li>
-            <li><h3>They follow 13 dots</h3><p>Nine teach Gaze how their eyes move. The last four are a test, so every session comes with its own measured error.</p></li>
+            <li><h3>They follow 17 dots</h3><p>Most teach Gaze how their eyes move. The last four are a test, so every session comes with its own measured error.</p></li>
             <li><h3>They just read</h3><p>Gaze works out where their eyes rest, and adds that time to the part of the page they were looking at.</p></li>
             <li><h3>You watch it arrive</h3><p>Your dashboard fills in while they read: which parts held people, and which ones they never reached.</p></li>
           </ol>

@@ -41,6 +41,8 @@ const browser = await chromium.launch({
 
 /** What the browser complained about, printed only when a test fails. */
 const messages = [];
+/** Every server any page talked to. */
+const hosts = new Set();
 
 async function open(width = 1280, height = 800) {
   const context = await browser.newContext({ viewport: { width, height } });
@@ -49,6 +51,7 @@ async function open(width = 1280, height = 800) {
   await context.route("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@*/**", (route) =>
     route.fulfill({ headers, path: `node_modules/@mediapipe/tasks-vision/${new URL(route.request().url()).pathname.split("/").slice(4).join("/")}` }));
   await context.route("https://storage.googleapis.com/mediapipe-models/**", (route) => route.fulfill({ headers, path: MODEL }));
+  context.on("request", (r) => /^https?:/.test(r.url()) && hosts.add(new URL(r.url()).hostname));
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -143,13 +146,26 @@ const tests = {
 
   async "webcam: tracks painted eyes that follow the dots"() {
     const { result, page } = await webcam(true);
-    assert.equal(result, "tracking", "calibration was rejected");
+    assert.equal(result, "tracking");
     await page.waitForTimeout(3500);
     await page.getByRole("button", { name: "Stop" }).click();
     const text = await page.getByText(/In the four test dots/).textContent();
     console.log("   ", text);
     const error = Number(text.match(/about (\d+)/)[1]);
     assert.ok(error < 200, `error was ${error}px`);
+  },
+
+  async "webcam: copes with glasses that reflect the screen"() {
+    const { result, page } = await webcam(true, true);
+    assert.notEqual(result, "rejected");
+    assert.notEqual(result, "lost");
+    if (result === "rough") await page.getByRole("button", { name: "Carry on anyway" }).click();
+    await page.getByText("Following your eyes").waitFor();
+    await page.waitForTimeout(2500);
+    await page.getByRole("button", { name: "Stop" }).click();
+    const text = await page.getByText(/In the four test dots/).textContent();
+    console.log("   ", result, text);
+    assert.ok(Number(text.match(/about (\d+)/)[1]) < 200, text);
   },
 
   async "webcam: turns away eyes that never move"() {
@@ -168,10 +184,10 @@ const tests = {
 };
 
 /** Swaps the camera for a portrait whose irises are painted on, looking at the current dot. */
-async function webcam(moving) {
+async function webcam(moving, glasses = false) {
   const { page, errors } = await open();
   const face = `data:image/jpeg;base64,${(await readFile(FACE)).toString("base64")}`;
-  await page.addInitScript(({ face, moving }) => {
+  await page.addInitScript(({ face, moving, glasses }) => {
     navigator.mediaDevices.getUserMedia = async () => {
       const image = new Image();
       image.src = face;
@@ -185,6 +201,10 @@ async function webcam(moving) {
         const host = [...document.querySelectorAll("div")].find((d) => d.shadowRoot);
         const dot = host?.shadowRoot.querySelector(".dot");
         if (moving && dot?.style.left) { at.x = parseFloat(dot.style.left) / innerWidth; at.y = parseFloat(dot.style.top) / innerHeight; }
+        // Nobody sits perfectly still, and reflections slide over the lenses as the head moves.
+        const now = performance.now() / 1000;
+        const sway = { x: Math.sin(now * 0.9) * 3 + Math.sin(now * 2.3), y: Math.sin(now * 0.7 + 1) * 2 };
+        ctx.setTransform(1, 0, 0, 1, sway.x, sway.y);
         ctx.drawImage(image, crop.x, crop.y, crop.s, crop.s, 0, 0, 640, 640);
         for (const e of eyes) {
           ctx.save();
@@ -201,17 +221,25 @@ async function webcam(moving) {
           ctx.fillStyle = "#050505";
           ctx.beginPath(); ctx.arc(x, y, e.w * 0.09, 0, 7); ctx.fill();
           ctx.restore();
+          if (!glasses) continue;
+          ctx.strokeStyle = "#1c1c1c";
+          ctx.lineWidth = 5;
+          ctx.strokeRect(e.x - e.w * 0.85, e.y - e.w * 0.5, e.w * 1.7, e.w * 1.15);
+          ctx.fillStyle = "rgba(225, 238, 255, 0.8)";
+          ctx.beginPath();
+          ctx.ellipse(e.x + e.w * 0.16 - sway.x * 1.5, e.y - e.w * 0.06 - sway.y * 1.5, e.w * 0.17, e.w * 0.1, 0.2, 0, 7);
+          ctx.fill();
         }
       }, 33);
       return canvas.captureStream(30);
     };
-  }, { face, moving });
+  }, { face, moving, glasses });
   await page.addInitScript((p) => { window.portrait = p; }, await findEyes(face));
   await page.goto(`${BASE}/try`);
   await page.getByRole("button", { name: "Use my webcam" }).click();
   const start = Date.now();
   await page.getByRole("button", { name: "Turn on my camera" }).click();
-  await page.getByText("That's a good spot").waitFor({ timeout: 60_000 }).catch(async (error) => {
+  await page.getByText(/That's a good spot|catching the light/).waitFor({ timeout: 60_000 }).catch(async (error) => {
     const shown = await page.getByRole("dialog").innerText().catch(() => "nothing");
     throw new Error(`never found the face. On screen: ${shown}`, { cause: error });
   });
@@ -219,10 +247,12 @@ async function webcam(moving) {
   await page.getByRole("button", { name: "Start the dots" }).click();
   const result = await Promise.race([
     page.getByText("Following your eyes").waitFor({ timeout: 120_000 }).then(() => "tracking"),
+    page.getByText("This will be a rough map").waitFor({ timeout: 120_000 }).then(() => "rough"),
     page.getByText("That didn't work well enough").waitFor({ timeout: 120_000 }).then(() => "rejected"),
     page.getByText("Lost sight of your eyes").waitFor({ timeout: 120_000 }).then(() => "lost"),
   ]);
   assert.deepEqual(errors, []);
+  assert.deepEqual(messages.filter((m) => m.includes("INFO:")), [], "the vision library's startup notes show up as errors");
   return { page, result };
 }
 
@@ -233,7 +263,7 @@ function findEyes(face) {
     const { page, context } = await open();
     await page.goto(BASE);
     const found = await page.evaluate(async (face) => {
-      const cdn = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0";
+      const cdn = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35";
       const { FaceLandmarker, FilesetResolver } = await import(`${cdn}/vision_bundle.mjs`);
       const model = await FaceLandmarker.createFromOptions(await FilesetResolver.forVisionTasks(`${cdn}/wasm`), {
         baseOptions: { modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task" },
@@ -252,6 +282,8 @@ function findEyes(face) {
       return { crop, eyes };
     }, face);
     await context.close();
+    // This helper loads the vision library directly, so its startup notes aren't Gaze's.
+    messages.length = 0;
     return found;
   })());
 }
@@ -271,6 +303,12 @@ const chosen = Object.entries(tests).filter(([name]) => !only || name.includes(o
 // The webcam tests take over a minute each on a CPU, so they run beside the quick ones.
 const [slow, quick] = [chosen.filter(([n]) => n.startsWith("webcam")), chosen.filter(([n]) => !n.startsWith("webcam"))];
 await Promise.all([...slow.map(run), (async () => { for (const t of quick) await run(t); })()]);
+// The privacy promise: the site itself, and the two places the vision files come from.
+const strangers = [...hosts].filter((h) => !["localhost", "cdn.jsdelivr.net", "storage.googleapis.com"].includes(h));
+if (strangers.length) {
+  failed++;
+  console.log(`FAIL  something contacted ${strangers.join(", ")}`);
+}
 await browser.close();
 server.kill();
 process.exit(failed ? 1 : 0);

@@ -23,12 +23,15 @@ export function drawHeat(canvas: HTMLCanvasElement, points: HeatPoint[], o: { w:
   const heat = new Float32Array(w * h);
   const sigma = (o.radius * scale) / 2;
   const reach = Math.ceil(sigma * 3);
+  // Slide the curve down so it reaches zero at the rim, or each spot would show a faint edge.
+  const rim = Math.exp(-4.5);
   for (const p of points) {
     const px = p.x * scale;
     const py = p.y * scale;
     for (let y = Math.max(0, Math.floor(py - reach)); y < Math.min(h, py + reach); y++) {
       for (let x = Math.max(0, Math.floor(px - reach)); x < Math.min(w, px + reach); x++) {
-        heat[y * w + x] += p.weight * Math.exp(-((x - px) ** 2 + (y - py) ** 2) / (2 * sigma * sigma));
+        const v = Math.exp(-((x - px) ** 2 + (y - py) ** 2) / (2 * sigma * sigma)) - rim;
+        if (v > 0) heat[y * w + x] += p.weight * v;
       }
     }
   }
@@ -40,8 +43,8 @@ export function drawHeat(canvas: HTMLCanvasElement, points: HeatPoint[], o: { w:
   const image = ctx.createImageData(w, h);
   for (let i = 0; i < heat.length; i++) {
     if (!heat[i]) continue;
-    // Square root, so one long stare doesn't hide everything else.
-    const at = Math.min(1, Math.sqrt(heat[i] / max)) * (ramp.length - 1);
+    // Lifts the low end, so one long stare doesn't hide everything else.
+    const at = Math.min(1, heat[i] / max) ** 0.7 * (ramp.length - 1);
     const lo = Math.min(ramp.length - 2, Math.floor(at));
     const f = at - lo;
     for (let c = 0; c < 4; c++) {

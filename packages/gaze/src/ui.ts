@@ -1,5 +1,5 @@
 import type { Camera, Frame } from "./camera.ts";
-import { distance, train, type GazeModel, type Sample } from "./ridge.ts";
+import { clean, distance, fit, train, type GazeModel, type Sample } from "./ridge.ts";
 import type { Accuracy, Point } from "./types.ts";
 
 const CSS = `
@@ -29,10 +29,22 @@ video { display: block; width: 100%; aspect-ratio: 16/10; object-fit: cover; tra
 `;
 
 export const FIT_DOTS: Point[] = [
-  [0.5, 0.5], [0.08, 0.08], [0.92, 0.08], [0.92, 0.92], [0.08, 0.92], [0.5, 0.08], [0.92, 0.5], [0.5, 0.92], [0.08, 0.5],
+  [0.5, 0.5], [0.08, 0.08], [0.5, 0.08], [0.92, 0.08], [0.71, 0.5], [0.92, 0.5], [0.92, 0.92],
+  [0.5, 0.92], [0.5, 0.72], [0.08, 0.92], [0.08, 0.5], [0.29, 0.5], [0.5, 0.28],
 ].map(([x, y]) => ({ x, y }));
 /** Never trained on, so the error they give is an honest one. */
 export const CHECK_DOTS: Point[] = [[0.3, 0.28], [0.7, 0.28], [0.7, 0.72], [0.3, 0.72]].map(([x, y]) => ({ x, y }));
+
+/** Above this, reflections are covering the eyes. */
+const GLARE = 0.04;
+
+export interface Calibration {
+  model: GazeModel;
+  accuracy: Accuracy;
+  glare: boolean;
+  /** Eyes narrower than this are mid-blink, for this reader. */
+  shut: number;
+}
 
 const SETTLE_MS = 700;
 const FRAMES = 22;
@@ -105,7 +117,7 @@ export class Ui {
   position(camera: Camera): Promise<boolean> {
     const panel = this.screen(
       `<div class="box"><div class="cam"></div><h2 role="status">Looking for your face</h2>
-       <p>Sit so your eyes are level with the camera, with light on your face. Then follow the dots with your eyes and keep your head still. It takes about 20 seconds.</p>
+       <p>Sit so your eyes are level with the camera, with light on your face. Then follow the dots with your eyes and keep your head still. It takes about 25 seconds. Glasses are fine.</p>
        <div class="row"><button class="go" disabled>Start the dots</button><button class="quiet no">Cancel</button></div></div>`,
       "Line up your face",
     );
@@ -122,8 +134,10 @@ export class Ui {
         camera.onFrame = () => {};
         resolve(ok);
       };
+      let glare = 0;
       camera.onFrame = (f) => {
-        const text = !f.face ? "Looking for your face" : f.size < 0.12 ? "Come a little closer" : f.size > 0.6 ? "Move back a little" : "That's a good spot";
+        glare += (f.glare - glare) * 0.1;
+        const text = !f.face ? "Looking for your face" : f.size < 0.12 ? "Come a little closer" : f.size > 0.6 ? "Move back a little" : glare > GLARE ? "Your glasses are catching the light. Tilt your screen or turn off a lamp" : "That's a good spot";
         if (title.textContent !== text) title.textContent = text;
         go.disabled = !f.face || f.size < 0.12;
       };
@@ -133,12 +147,14 @@ export class Ui {
     });
   }
 
-  /** Nine dots to learn from, then four it has never seen to measure how far off it is. */
-  async calibrate(camera: Camera): Promise<{ model: GazeModel; accuracy: Accuracy } | null> {
+  /** Thirteen dots to learn from, then four it has never seen to measure how far off it is. */
+  async calibrate(camera: Camera): Promise<Calibration | null> {
     const panel = this.screen(`<p class="hint" role="status">Look at each dot until it moves</p><div class="dot"><i></i></div>`, "Follow the dots");
     panel.tabIndex = -1;
     panel.focus();
     let cancelled = false;
+    let glare = 0;
+    let frames = 0;
     panel.addEventListener("keydown", (e) => e.key === "Escape" && (cancelled = true));
     const dot = panel.querySelector<HTMLElement>(".dot")!;
     const hint = panel.querySelector<HTMLElement>(".hint")!;
@@ -156,11 +172,13 @@ export class Ui {
         if (cancelled) return [];
         const now = performance.now();
         const waited = now - start;
-        if (frame?.features) seen = now;
+        if (frame?.eyes) seen = now;
         if (now - seen > GIVE_UP_MS) throw new Error("face-lost");
         // The eyes need a moment to arrive, and frames from the trip would teach it wrong.
-        if (waited < SETTLE_MS || !frame?.features) continue;
-        samples.push({ features: frame.features, target, group });
+        if (waited < SETTLE_MS || !frame?.eyes) continue;
+        samples.push({ eyes: frame.eyes, target, group });
+        glare += frame.glare;
+        frames++;
         dot.style.setProperty("--p", String(samples.length / FRAMES));
         if (samples.length >= ENOUGH_FRAMES && waited > LONG_ENOUGH_MS) break;
       }
@@ -176,18 +194,28 @@ export class Ui {
     const model = train(learned);
     hint.textContent = "Four more, to check how close it is";
     const middle = { x: innerWidth / 2, y: innerHeight / 2 };
+    const checks: Sample[] = [];
     let errorPx = 0;
     let baselinePx = 0;
     for (const [i, at] of CHECK_DOTS.entries()) {
-      const samples = await watch(at, i);
+      const samples = clean(await watch(at, FIT_DOTS.length + i));
       if (cancelled) return null;
+      checks.push(...samples);
       // Judge the middle of each dot's guesses, which is what a fixation uses.
-      const guesses = samples.map((s) => model.predict(s.features));
+      const guesses = samples.map((s) => model.predict(s.eyes));
       const guess = { x: median(guesses.map((g) => g.x)), y: median(guesses.map((g) => g.y)) };
       errorPx += distance(guess, samples[0].target) / CHECK_DOTS.length;
       baselinePx += distance(middle, samples[0].target) / CHECK_DOTS.length;
     }
-    return { model, accuracy: { errorPx: Math.round(errorPx), baselinePx: Math.round(baselinePx) } };
+    // The error is measured, so the four check dots can now help too.
+    const all = [...clean(learned), ...checks];
+    const narrowest = Math.min(...[...new Set(all.map((s) => s.group))].map((g) => median(all.filter((s) => s.group === g).map((s) => s.eyes.open))));
+    return {
+      model: fit(all, model.choice),
+      accuracy: { errorPx: Math.round(errorPx), baselinePx: Math.round(baselinePx) },
+      glare: glare / frames > GLARE,
+      shut: narrowest * 0.7,
+    };
   }
 
   /** Always on screen while tracking, so nobody forgets it's on. */

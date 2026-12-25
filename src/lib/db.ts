@@ -6,7 +6,8 @@ export type Query = <T = Record<string, unknown>>(text: string, params?: unknown
 export class NoDatabase extends Error {}
 
 async function connect(): Promise<Query> {
-  const url = process.env.DATABASE_URL;
+  // Some of Vercel's database add-ons use the second name.
+  const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
   if (url) {
     const { default: postgres } = await import("postgres");
     // Transaction poolers, which serverless hosts use, can't hold prepared statements.

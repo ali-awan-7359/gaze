@@ -7,14 +7,20 @@
 <button data-gaze-start>Help us improve this page</button>
 ```
 
+![The Gaze home page: a green eye reading the headline, leaving heat on the words it lands on](docs/home.png)
+
 ## Try it
+
+**[Open the live demo](https://gaze-roan-pi.vercel.app/try)**, or run it yourself:
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open http://localhost:3000/try, follow 13 dots and read a short article. Your heatmap appears on top of it. No webcam? There's a mouse mode.
+Open http://localhost:3000/try, follow 17 dots and read a short article. Your heatmap appears on top of it. No webcam? There's a mouse mode.
+
+![A heatmap drawn over the demo article](docs/heatmap.png)
 
 There's nothing else to set up. Without a `DATABASE_URL`, Gaze runs an embedded Postgres in `.data/`.
 
@@ -23,18 +29,22 @@ There's nothing else to set up. Without a `DATABASE_URL`, Gaze runs an embedded 
 ```mermaid
 flowchart LR
   subgraph browser [In the reader's browser]
-    cam[Webcam] --> mesh[Face landmarks] --> feat[12 eye and head numbers] --> model[Their own ridge regression] --> fix[Fixations] --> area[Time per area]
+    cam[Webcam] --> mesh[Face landmarks] --> feat[Eye shape, eye picture, head pose] --> model[Their own ridge regression] --> fix[Fixations] --> area[Time per area]
   end
   area -- "areas and milliseconds" --> api[Ingest API] --> pg[(Postgres)] -- live stream --> dash[Dashboard]
 ```
 
-1. **Find the eyes.** MediaPipe's face mesh gives 478 points. Gaze keeps 12 numbers: where each iris sits between the corners of its eye, how open each eye is, and the head's position and direction. The iris is measured along the eye's own axis, so tilting your head doesn't read as looking up.
-2. **Learn this person.** Nine dots train a ridge regression, written from scratch in [`ridge.ts`](packages/gaze/src/ridge.ts). It picks its penalty by leaving out one whole dot at a time. Leaving out single frames would reward overfitting, because frames of the same dot are nearly identical.
-3. **Measure the error.** Four more dots, never trained on, show how far off it is. If that barely beats always guessing the middle, the session is refused.
+1. **Find the eyes.** MediaPipe's face mesh gives 478 points. Gaze keeps where each iris sits between the corners of its eye, how open each eye is, the head's position and direction, and a tiny 10 by 5 grey picture of each eye. The iris is measured along the eye's own axis, so tilting your head doesn't read as looking up.
+2. **Learn this person.** Thirteen dots train a ridge regression, written from scratch in [`ridge.ts`](packages/gaze/src/ridge.ts). Blinks and odd frames are thrown out first. It then tries three ways of reading the eyes, separately for left-right and up-down, and keeps what works best for this reader. It judges them by leaving out one whole dot at a time. Leaving out single frames would reward overfitting, because frames of the same dot are nearly identical.
+3. **Measure the error.** Four more dots, never trained on, show how far off it is. If that barely beats always guessing the middle, the session is refused. If it's only rough, the reader is told so and can try again.
 4. **Turn points into looks.** A One Euro filter removes jitter, then nearby points are grouped into fixations.
 5. **Share out the time.** A webcam can't always tell two neighbouring paragraphs apart. Each look is treated as a blur as wide as the measured error, and every area gets the fraction of the blur that covers it.
 
+![The live dashboard: a heatmap of the page beside a table of the time spent on each part](docs/dashboard.png)
+
 The dashboard redraws the page from the position of its blocks and puts the heat on top. Looks are stored relative to their block, so readers with different window sizes add up properly.
+
+The pictures here were made in mouse mode by a script, not by a real reader.
 
 ## Accuracy
 
@@ -42,13 +52,16 @@ Gaze is built to tell which **paragraph** you're on, not which word. Each sessio
 
 I haven't run a study with real people yet, so there's no headline accuracy figure here. The browser test uses a portrait with painted irises that follow the dots. That proves the pipeline works from camera to heatmap, but says nothing about how well it does on real eyes.
 
-It works best with light on your face and your head fairly still. Strong reflections on glasses make it worse.
+It works best with light on your face and your head fairly still.
+
+**Glasses:** reflections can cover the iris, so Gaze also learns from the picture of the whole eye, which copes better. It warns you when your lenses are catching the light, and how to fix it. The browser tests include a face with glasses and reflections painted on.
 
 ## Privacy
 
 - Until someone says yes, there is no camera, no vision model and nothing sent. Only the small tag itself loads.
 - Video frames are read in the tab and dropped. They're never recorded or sent.
 - What is sent: the page's path, the position of its blocks, its headings and any names you gave with `data-gaze`, the time spent on each block, the window size and the measured error. Body text is never sent. The exact shape is `Payload` in [`transport.ts`](packages/gaze/src/transport.ts).
+- The vision library is pinned to 0.10.35, because later versions send usage statistics to Google. A browser test fails if anything contacts an unexpected server.
 - No cookies, and a new random id for every session.
 - The vision model downloads from jsDelivr and Google's servers. Use the `assets` option to host it yourself.
 
@@ -69,7 +82,7 @@ Leave out `site` and nothing is sent anywhere. Name the parts you care about wit
 
 ## Deploy
 
-On Vercel, import the repo and set `DATABASE_URL` to any Postgres. The tables are created on first use. Without a database the demo still works, but nothing is saved.
+On Vercel, import the repo, then add a Postgres database under Storage (Neon has a free plan). That sets `DATABASE_URL` for you. Redeploy once so it takes effect. The tables are created on first use. Without a database the demo still works, but nothing is saved.
 
 ## Tests
 

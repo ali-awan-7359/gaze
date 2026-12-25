@@ -1,6 +1,7 @@
-import { eyeFeatures } from "./features.ts";
+import { EyePictures, readEyes, type Eyes } from "./features.ts";
 
-const VERSION = "1.5.0";
+// Stay on 0.10. From 1.0 on, this library sends usage statistics to Google.
+const VERSION = "0.10.35";
 export const ASSETS = {
   wasm: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VERSION}/wasm`,
   model: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
@@ -9,9 +10,27 @@ export type Assets = typeof ASSETS;
 
 const SLOW_MS = 120;
 
+/**
+ * The vision library reports normal startup through console.error, which looks like a fault to
+ * anyone with the console open. Real errors still get through.
+ */
+async function quietly<T>(start: () => Promise<T>): Promise<T> {
+  const original = console.error;
+  console.error = (...args: unknown[]) => {
+    if (!/^\s*(INFO:|[IW]\d{4} )/.test(String(args[0]))) original(...args);
+  };
+  try {
+    return await start();
+  } finally {
+    console.error = original;
+  }
+}
+
 export interface Frame {
-  /** Null when there's no face, or it's mid-blink. */
-  features: number[] | null;
+  /** Null when there's no face, or the eyes are shut. */
+  eyes: Eyes | null;
+  /** How much of the eyes is blown out to white, 0 to 1. */
+  glare: number;
   face: boolean;
   /** Width of the face as a fraction of the picture. */
   size: number;
@@ -51,19 +70,23 @@ export class Camera {
         outputFacialTransformationMatrixes: true,
       });
     await this.video.play();
-    let model = await create("GPU").catch(() => create("CPU"));
-    // With graphics acceleration off, the "GPU" is emulated and can take seconds a frame, where the
-    // CPU takes milliseconds. The first frame is always slow, so time the second.
-    model.detectForVideo(this.video, performance.now());
-    const start = performance.now();
-    model.detectForVideo(this.video, start);
-    if (performance.now() - start > SLOW_MS) {
-      model.close();
-      model = await create("CPU");
-    }
+    const model = await quietly(async () => {
+      const first = await create("GPU").catch(() => create("CPU"));
+      // With graphics acceleration off, the "GPU" is emulated and can take seconds a frame, where the
+      // CPU takes milliseconds. The first frame is always slow, so time the second.
+      first.detectForVideo(this.video, performance.now());
+      const start = performance.now();
+      first.detectForVideo(this.video, start);
+      if (performance.now() - start <= SLOW_MS) return first;
+      first.close();
+      const second = await create("CPU");
+      second.detectForVideo(this.video, performance.now());
+      return second;
+    });
     this.close = () => model.close();
     if (!this.running) return this.stop();
 
+    const pictures = new EyePictures();
     let last = -1;
     const read = () => {
       if (!this.running) return;
@@ -73,9 +96,11 @@ export class Camera {
         const result = model.detectForVideo(this.video, t);
         const face = result.faceLandmarks[0];
         const matrix = result.facialTransformationMatrixes[0];
+        const seen = face && matrix ? pictures.read(this.video, face) : null;
         this.onFrame({
           face: Boolean(face),
-          features: face && matrix ? eyeFeatures(face, matrix.data, this.video.videoWidth / this.video.videoHeight) : null,
+          eyes: seen ? readEyes(face, matrix.data, this.video.videoWidth / this.video.videoHeight, seen.picture) : null,
+          glare: seen?.glare ?? 0,
           size: face ? Math.abs(face[454].x - face[234].x) : 0,
           t,
         });
