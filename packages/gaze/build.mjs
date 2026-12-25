@@ -19,8 +19,10 @@ for (const file of readdirSync(join(here, "dist")).filter((f) => f.endsWith(".d.
   writeFileSync(path, readFileSync(path, "utf8").replace(/(from "\.\/[^"]+)\.ts"/g, '$1.js"'));
 }
 
-const app = join(here, "../../public");
-if (existsSync(app)) {
+const root = join(here, "../..");
+if (existsSync(join(root, "next.config.ts"))) {
+  // Not in git, so on a fresh clone public/ doesn't exist until esbuild makes it.
+  const app = join(root, "public");
   rmSync(join(app, "sdk"), { recursive: true, force: true });
   // Splitting keeps the script tag small: the vision code loads only after someone says yes.
   await build({ ...shared, entryPoints: { gaze: "src/auto.ts" }, outdir: join(app, "sdk"), splitting: true, minify: true });
