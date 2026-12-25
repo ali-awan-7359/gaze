@@ -39,6 +39,9 @@ const browser = await chromium.launch({
   args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
 });
 
+/** What the browser complained about, printed only when a test fails. */
+const messages = [];
+
 async function open(width = 1280, height = 800) {
   const context = await browser.newContext({ viewport: { width, height } });
   // The vision files come from disk, so a slow connection can't fail a test.
@@ -49,6 +52,8 @@ async function open(width = 1280, height = 800) {
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => /error|warning/.test(m.type()) && messages.push(`${m.type()}: ${m.text()}`));
+  page.on("requestfailed", (r) => messages.push(`failed: ${r.url()} ${r.failure()?.errorText}`));
   return { page, errors, context };
 }
 
@@ -71,7 +76,8 @@ const tests = {
     await page.getByRole("button", { name: "No webcam?" }).first().click();
     await page.getByRole("button", { name: "Follow my mouse" }).click();
     await page.getByText("Following your mouse").waitFor();
-    for (const [name, ms] of [["The blackout", 2600], ["Skipping", 900]]) {
+    // The mouse stays on the last one, so it must be the one expected to win.
+    for (const [name, ms] of [["Skipping", 600], ["The blackout", 2600]]) {
       const el = page.locator(`[data-gaze="${name}"]`);
       await el.scrollIntoViewIfNeeded();
       const b = await el.boundingBox();
@@ -258,7 +264,7 @@ const run = async ([name, test]) => {
     console.log(`ok    ${name} (${((Date.now() - start) / 1000).toFixed(1)} s)`);
   } catch (error) {
     failed++;
-    console.log(`FAIL  ${name}\n${error.stack}`);
+    console.log(`FAIL  ${name}\n${error.stack}\nBrowser said:\n${messages.slice(-15).join("\n")}`);
   }
 };
 const chosen = Object.entries(tests).filter(([name]) => !only || name.includes(only));
